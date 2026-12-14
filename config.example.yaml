@@ -37,6 +37,10 @@ model: example-free-model
 # ช่องทางแจ้งเตือน: none | file | webhook
 notify_channel: none
 
+# Windows toast notification (WinRT ผ่าน scripts/notify.ps1) เมื่องานเสร็จ/ล้มเหลว/ถูกปฏิเสธ
+# log การยิงแต่ละครั้ง: <repo>\.system\notify.log
+notify: true
+
 # (ไม่บังคับ) โฟลเดอร์คลังโน้ตที่จะเชื่อมเข้ามาในสะพาน
 # ถ้าใส่ ระบบจะสร้างลิงก์ AI-Bridge/vault -> พาธนี้ให้อัตโนมัติ
 # vault_path: ./simple-brain-vault

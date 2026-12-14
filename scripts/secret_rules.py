@@ -39,18 +39,9 @@ DANGEROUS_PATTERNS = [
     (re.compile(r"(?i)\bdrop\s+(?:table|database|schema)\b|\btruncate\s+table\b"), "drop_database"),
     (re.compile(r"(?i)\bgit\s+push\b[^\n]*(?:--force\b|\s-f\b)"), "git_force_push"),
     (re.compile(r":\(\)\s*\{.*\}\s*;:"), "fork_bomb"),
+    (re.compile(r"(?i)\b(?:curl|wget)\b[^\n]*\|\s*(?:sh|bash|zsh|python[0-9.]*|powershell)\b"),
+     "pipe_to_shell"),
 ]
-
-# A real shell pipe has a command on its left. Checked separately so a Markdown
-# table row (``| sh | ``) is not mistaken for ``something | sh``.
-PIPE_TO_SHELL = re.compile(
-    r"(?i)\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|fish|python[0-9.]*|perl|ruby|node|"
-    r"powershell|pwsh)\b"
-)
-
-# Markdown table rows (``| a | b |``) are prose, not commands: their pipes split
-# cells, so they must not feed the command-context rules.
-_TABLE_ROW = re.compile(r"^\s*\|.*\|")
 
 # Tasks that genuinely need a human to type a password / solve a CAPTCHA.
 HUMAN_AUTH_PATTERNS = [
@@ -71,86 +62,13 @@ def find_secrets(text: str) -> list[tuple[str, str]]:
     return hits
 
 
-# Flags that mean the same thing as a short letter, folded before matching so
-# ``rm --recursive --force`` cannot slip past a pattern written for ``rm -rf``.
-LONG_FLAGS = {"--recursive": "r", "--force": "f"}
-_FLAG_WORD = re.compile(r"^-[A-Za-z]+$")
-_SEGMENT_SPLIT = re.compile(r"\|\||&&|[;\n|]")
-_LEADING_WORDS = {"sudo", "doas", "env", "command", "nohup", "time", "xargs"}
-
-
-def _segments(text: str) -> list[str]:
-    """Split a command line into the individual commands it chains."""
-    return [seg.strip() for seg in _SEGMENT_SPLIT.split(text) if seg.strip()]
-
-
-def _flag_letters(segment: str) -> set[str]:
-    """Lower-case short flags plus the letters of any long flags in a segment."""
-    letters: set[str] = set()
-    for token in segment.split():
-        token = token.strip("\"'")
-        if token in LONG_FLAGS:
-            letters.add(LONG_FLAGS[token])
-        elif _FLAG_WORD.match(token):
-            letters.update(char.lower() for char in token[1:])
-    return letters
-
-
-def _command_context(text: str) -> str:
-    """Drop Markdown table rows so cell pipes are not read as shell commands."""
-    return "\n".join(
-        line for line in text.splitlines() if not _TABLE_ROW.match(line)
-    )
-
-
-def _structural_danger(text: str) -> list[tuple[str, str]]:
-    """Catch destructive commands however their flags are spelled or ordered.
-
-    ``rm -r -f``, ``rm --recursive --force``, ``rm -Rf``, ``rm -f -r`` and
-    ``sudo rm -fr`` all mean the same thing; ``shred`` deletes with no flag.
-    Only lowercase command words count, so a sentence that starts with "Shred"
-    stays prose instead of a false positive.
-    """
-    hits: list[tuple[str, str]] = []
-    for segment in _segments(_command_context(text)):
-        words = [word.strip("\"'") for word in segment.split()]
-        head = [word for word in words[:4] if word not in _LEADING_WORDS]
-        if not head:
-            continue
-        command = head[0].replace("\\", "/").rsplit("/", 1)[-1]
-        if command == "rm" and {"r", "f"} <= _flag_letters(segment):
-            hits.append(("rm_force", segment))
-        elif command == "shred":
-            hits.append(("shred_delete", segment))
-    return hits
-
-
-def _pipe_to_shell_hits(text: str) -> list[tuple[str, str]]:
-    """Flag ``cmd | sh`` pipes only in command context (not Markdown tables)."""
-    hits: list[tuple[str, str]] = []
-    for line in _command_context(text).splitlines():
-        for match in PIPE_TO_SHELL.finditer(line):
-            if line[: match.start()].strip():  # need a command before the pipe
-                hits.append(("pipe_to_shell", match.group(0)))
-    return hits
-
-
 def find_dangerous(text: str) -> list[tuple[str, str]]:
     """Return ``(label, matched_text)`` for destructive instructions found."""
     hits: list[tuple[str, str]] = []
     for pattern, label in DANGEROUS_PATTERNS:
         for match in pattern.finditer(text):
             hits.append((label, match.group(0)))
-    hits.extend(_structural_danger(text))
-    hits.extend(_pipe_to_shell_hits(text))
-    seen: set[tuple[str, str]] = set()
-    unique: list[tuple[str, str]] = []
-    for label, matched in hits:
-        if (label, matched) in seen:
-            continue
-        seen.add((label, matched))
-        unique.append((label, matched))
-    return unique
+    return hits
 
 
 def needs_human_auth(text: str) -> bool:

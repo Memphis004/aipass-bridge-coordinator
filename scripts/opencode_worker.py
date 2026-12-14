@@ -8,11 +8,7 @@ The coordinator calls this as::
 It runs ``opencode run`` inside the task workspace, keeps the raw JSON log in
 ``opencode.log`` next to the task, and guarantees the bridge's evidence gate is
 satisfied by writing ``OUTBOX_DIR/result.md`` when OpenCode did not write one
-itself. It also records where that report came from in
-``OUTBOX_DIR/provenance.json`` (``agent-file`` / ``agent-log`` /
-``pre-existing``) so the coordinator can label weak evidence instead of
-silently trusting it. No credentials are read and nothing outside the workspace
-is touched.
+itself. No credentials are read and nothing outside the workspace is touched.
 """
 from __future__ import annotations
 
@@ -33,9 +29,6 @@ PROMPT = (
     "deploy, publish, or push changes. Run the relevant safe tests when possible. At the "
     "end, provide a concise report of changes and test results and write it to {result}."
 )
-
-
-PROVENANCE_NAME = "provenance.json"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -86,15 +79,6 @@ def _non_blank(path: Path) -> bool:
         return False
 
 
-def _write_provenance(outbox: Path, source: str, **fields) -> None:
-    """Record how the report was produced, next to the report itself."""
-    payload = {"source": source}
-    payload.update({key: value for key, value in fields.items() if value not in ("", None)})
-    (outbox / PROVENANCE_NAME).write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
-
-
 def _kill_tree(proc: subprocess.Popen) -> None:
     if sys.platform == "win32":
         subprocess.run(
@@ -113,14 +97,9 @@ def _run_logged(cmd: list[str], cwd: Path, log_path: Path, timeout: int) -> int:
 
     Returns the exit code, or -9 on timeout after killing the whole process tree.
     """
-    env = dict(os.environ)
-    kwargs: dict = {"env": env}
+    kwargs: dict = {}
     if sys.platform != "win32":
         kwargs["start_new_session"] = True
-        # opencode resolves its project folder from $PWD, not from the real
-        # working directory: a run started from the bridge repo wrote its
-        # output there instead of into the task workspace (seen on v2.1.4).
-        env["PWD"] = str(cwd)
     with log_path.open("wb") as log:
         proc = subprocess.Popen(
             cmd, cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=log,
@@ -154,12 +133,6 @@ def main(argv: list[str] | None = None) -> int:
 
     outbox.mkdir(parents=True, exist_ok=True)
     result_path = outbox / "result.md"
-    # Content already present before the run is not evidence from this run, and
-    # comparing it lets us tell an agent-written report from a stale leftover.
-    before = result_path.read_text(encoding="utf-8", errors="replace") if _non_blank(result_path) else None
-    # A provenance file from an earlier round means this result.md is a leftover
-    # that must not pin the task at "pre-existing" and drop it at the no-evidence gate.
-    had_prior_provenance = (outbox / PROVENANCE_NAME).is_file()
     prompt = PROMPT.format(result=result_path)
 
     cmd = [
@@ -171,6 +144,7 @@ def main(argv: list[str] | None = None) -> int:
         f"AI-Bridge: {task_file.stem}",
         "--file",
         str(task_file),
+        "--archived",
         prompt,
     ]
     if args.model:
@@ -189,24 +163,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"opencode exited with status {rc}; see {log_path}", file=sys.stderr)
         return rc if 0 < rc < 256 else 1
 
-    log_text = log_path.read_text(encoding="utf-8", errors="replace")
-    if _non_blank(result_path):
-        after = result_path.read_text(encoding="utf-8", errors="replace")
-        if after != before:
-            source = "agent-file"
-        elif had_prior_provenance:
-            # Stale leftover from an earlier round: recover this round's report
-            # from its log so the evidence is fresh instead of pinning pre-existing.
-            report = extract_text(log_text)
-            if report:
-                result_path.write_text(report + "\n", encoding="utf-8")
-                source = "agent-log"
-            else:
-                source = "pre-existing"
-        else:
-            source = "pre-existing"
-    else:
-        report = extract_text(log_text)
+    if not _non_blank(result_path):
+        report = extract_text(log_path.read_text(encoding="utf-8", errors="replace"))
         if not report:
             print(
                 f"opencode returned without producing {result_path}; see {log_path}",
@@ -214,12 +172,8 @@ def main(argv: list[str] | None = None) -> int:
             )
             return 1
         result_path.write_text(report + "\n", encoding="utf-8")
-        source = "agent-log"
 
-    _write_provenance(
-        outbox, source, task=task_file.name, model=args.model, report=result_path.name
-    )
-    print(f"opencode completed; evidence: {result_path} ({source})")
+    print(f"opencode completed; evidence: {result_path}")
     return 0
 
 

@@ -1,4 +1,5 @@
 config.yaml
+config.yaml.pi-backup
 AI-Bridge/
 __pycache__/
 *.pyc

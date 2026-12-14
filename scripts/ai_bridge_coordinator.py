@@ -286,6 +286,7 @@ def _run_worker(task: Path, cfg: dict, work_root: Path, outbox_root: Path) -> di
             cfg,
             "✅ AI-Bridge — งานเสร็จแล้ว",
             f"{task_id} · ใช้เวลา {float(result.get('seconds') or 0) / 60:.1f} นาที · ผลใน outbox/{task_id}/",
+            str(outbox_root / task_id),
         )
     else:
         result["error"] = "no evidence produced" if not evidence else f"exit code {rc}"
@@ -294,35 +295,42 @@ def _run_worker(task: Path, cfg: dict, work_root: Path, outbox_root: Path) -> di
             cfg,
             "❌ AI-Bridge — งานล้มเหลว",
             f"{task_id} · {result['error']} · {float(result.get('seconds') or 0) / 60:.1f} นาที · ดูใน working/{task_id}/",
+            str(work_dir),
         )
     _write_result(work_dir, result)
     return result
 
 
-def _notify(cfg: dict, title: str, body: str) -> None:
-    """Best-effort Windows toast; notification problems never break the bridge."""
+def _notify(cfg: dict, title: str, body: str, action_path: str = "") -> None:
+    """Best-effort desktop notification (popup window, toast fallback).
+
+    Fire-and-forget: never blocks the lane, never breaks the bridge.
+    """
     if not bool(cfg.get("notify", True)):
         return
     try:
         if not NOTIFY_SCRIPT.exists():
             return
-        safe_title = str(title).replace('"', "'")
-        safe_body = str(body).replace('"', "'")
+        safe = lambda s: str(s).replace('"', "'")
         cmd = (
             f'powershell -NoProfile -ExecutionPolicy Bypass -File "{NOTIFY_SCRIPT}" '
-            f'"{safe_title}" "{safe_body}"'
+            f'"{safe(title)}" "{safe(body)}" "{safe(action_path)}"'
         )
-        kwargs = {
-            "shell": True,
-            "capture_output": True,
-            "text": True,
-            "encoding": "utf-8",
-            "errors": "replace",
-            "timeout": 20,
-        }
         if os.name == "nt":
-            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        subprocess.run(cmd, **kwargs)
+            subprocess.Popen(
+                cmd,
+                shell=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        else:
+            subprocess.Popen(
+                cmd,
+                shell=True,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
     except Exception:
         pass
 
@@ -359,6 +367,7 @@ def scan_once(cfg: dict) -> dict:
                 cfg,
                 "⛔ AI-Bridge — ใบงานถูกปฏิเสธ",
                 f"{task.name} · พบข้อมูลต้องห้าม: {', '.join(reasons)}",
+                str(done),
             )
             rejected.append({"task": task.name, "reasons": reasons})
         elif needs_human_auth(text):
@@ -367,6 +376,7 @@ def scan_once(cfg: dict) -> dict:
                 cfg,
                 "🔐 AI-Bridge — ต้อง login ด้วยมือ",
                 f"{task.name} · งานถูกพักไว้ใน auth-queue/ รอการดำเนินการ",
+                str(approve),
             )
             auth_required.append({"task": task.name, "reason": "human_auth_only"})
         else:
